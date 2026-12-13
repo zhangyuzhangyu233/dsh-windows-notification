@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows-notification",
-  "version": "1.3.0",
+  "version": "1.5.0",
   "type": "module",
   "description": "Native Windows toast notifications for DeepSeek Harness: smart turn-complete/error summaries, approval actions and agent-question options under the DSH desktop app identity, with a demo option and a settings page for both runtimes.",
   "keywords": [
@@ -43,6 +43,7 @@
     "LICENSE",
     "locale/*.json",
     "notify-handler.ps1",
+    "notify-launcher.vbs",
     "README.md",
     "setup-protocol.ps1",
     "toast.ps1"

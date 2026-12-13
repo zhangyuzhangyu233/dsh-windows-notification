@@ -35,6 +35,15 @@ export const name = 'dsh-windows-notification'
 const SETTINGS_NAMESPACE = 'windows-notification'
 /** AppUserModelID registered for the DeepSeek Harness Start Menu entry. */
 const AUMID = 'com.deepseek.dsh'
+/** Display name Windows shows for toasts sent under `AUMID`. */
+const AUMID_DISPLAY_NAME = 'DeepSeek Harness'
+/**
+ * Registry key Windows reads to resolve `AUMID` to an app. A toast is only
+ * rendered when its AUMID resolves; that used to come solely from the Start
+ * Menu shortcut, so an installer or a shortcut rewrite could drop it and leave
+ * Windows logging the toast as "delivered" while drawing nothing.
+ */
+const AUMID_REGISTRY_KEY = `HKCU\\Software\\Classes\\AppUserModelId\\${AUMID}`
 /** Local bridge request-body cap (bytes). */
 const MAX_BODY_BYTES = 4096
 /**
@@ -676,14 +685,14 @@ function dismissAction() {
   return { content: '知道了', activationType: 'system', arguments: 'dismiss' }
 }
 
-/** Protocol action that answers one pending approval through the bridge. */
+/** Protocol action that answers one pending approval without focusing DSH. */
 function decisionAction(content, action, approvalId, sessionId) {
   return {
     content,
     activationType: 'protocol',
     arguments: `dsh-notify://decision?action=${action}&approval=${encodeURIComponent(
       approvalId,
-    )}&session=${encodeURIComponent(sessionId || '')}`,
+    )}&session=${encodeURIComponent(sessionId || '')}&focus=0`,
   }
 }
 
@@ -1050,6 +1059,47 @@ async function registerProtocol(state) {
   }
 }
 
+/**
+ * Make sure `AUMID` resolves to an app, so Windows actually renders the toasts
+ * instead of accepting them and drawing nothing.
+ *
+ * Writes the same `HKCU\Software\Classes\AppUserModelId\<AUMID>` entry that
+ * `ToastNotificationManagerCompat` creates for unpackaged apps: `DisplayName`
+ * alone is enough for the shell to resolve and render. Idempotent — an existing
+ * registration (from this plugin, a shortcut, or a manual fix) is left alone.
+ * @returns {boolean} whether the AUMID is registered afterwards.
+ */
+function ensureAumidRegistration(state) {
+  const isRegistered = () => {
+    try {
+      const query = nodeSpawnSync('reg', ['query', AUMID_REGISTRY_KEY], { windowsHide: true })
+      return Boolean(query && query.status === 0)
+    } catch {
+      return false
+    }
+  }
+  if (isRegistered()) {
+    state.aumidRegistered = true
+    return true
+  }
+  try {
+    const added = nodeSpawnSync(
+      'reg',
+      ['add', AUMID_REGISTRY_KEY, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', AUMID_DISPLAY_NAME, '/f'],
+      { windowsHide: true },
+    )
+    const registered = Boolean(added && added.status === 0) && isRegistered()
+    state.aumidRegistered = registered
+    if (registered) logTo(state.ctx, 'info', `toast identity registered: ${AUMID}`)
+    else logTo(state.ctx, 'warn', `could not register toast identity ${AUMID}; Windows may drop these toasts silently`)
+    return registered
+  } catch (error) {
+    state.aumidRegistered = false
+    logTo(state.ctx, 'warn', `could not register toast identity ${AUMID}`, error)
+    return false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Local HTTP bridge
 // ---------------------------------------------------------------------------
@@ -1120,6 +1170,7 @@ function buildUiHealth(state, port) {
     config: { ...cfg },
     pendingApprovals: state.pendingApprovals.size,
     pendingQuestions: state.pendingQuestions.size,
+    aumidRegistered: Boolean(state.aumidRegistered),
     lastApplyAt: Number.isFinite(state.lastApplyAt) ? state.lastApplyAt : 0,
     uptimeMs: Math.max(0, __internals.now() - startedAt),
   }
@@ -1651,6 +1702,7 @@ function reconcileRuntime(state) {
     releasePendingQuestions(state, 'released')
     return
   }
+  ensureAumidRegistration(state)
   void ensureBridge(state)
     .then((ready) => {
       if (!ready || state.disposed || !state.config.enabled) return undefined
@@ -2551,6 +2603,8 @@ function createState(ctx, config) {
     bridge: null,
     protocolRegistered: false,
     protocolInFlight: false,
+    // v1.5: whether HKCU\Software\Classes\AppUserModelId\<AUMID> resolves.
+    aumidRegistered: false,
     toastChain: Promise.resolve(),
     pendingApprovals: new Map(),
     pendingQuestions: new Map(),
